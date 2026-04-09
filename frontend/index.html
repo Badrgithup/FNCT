@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Smart Municipality - Coverage Dashboard</title>
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- React & ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  
+  <!-- Babel -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  
+  <!-- Leaflet CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  
+  <!-- Leaflet Marker Cluster -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+  
+  <!-- Turf.js for Spatial Analytics -->
+  <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+  
+  <style>
+    body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+    #map-container { height: 100vh; width: 100vw; z-index: 10; position: absolute; top:0; left:0; }
+    
+    .panel { z-index: 1000; position: relative; }
+    
+    /* Cluster Colors */
+    .marker-cluster-small { background-color: rgba(181, 226, 140, 0.6); }
+    .marker-cluster-small div { background-color: rgba(110, 204, 57, 0.6); }
+    .marker-cluster-medium { background-color: rgba(241, 211, 87, 0.6); }
+    .marker-cluster-medium div { background-color: rgba(240, 194, 12, 0.6); }
+    .marker-cluster-large { background-color: rgba(253, 156, 115, 0.6); }
+    .marker-cluster-large div { background-color: rgba(241, 128, 23, 0.6); }
+
+    /* Custom Icon */
+    .service-icon {
+      background-color: #3b82f6; color: white; border-radius: 50%; width: 30px; height: 30px;
+      display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 12px;
+      border: 2px solid white; box-shadow: 0 2px 5px rgba(0,0,0,0.3);
+    }
+  </style>
+</head>
+<body class="bg-gray-100 font-sans">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    const ALL_SERVICES = [
+      { id: "SCHOOL", label: "Schools", icon: "🏫" },
+      { id: "HOSPITAL", label: "Hospitals", icon: "🏥" },
+      { id: "SECURITY", label: "Security", icon: "🚓" },
+      { id: "TRANSPORT", label: "Transport", icon: "🚌" },
+      { id: "WATER", label: "Water", icon: "💧" },
+      { id: "ELECTRICITY", label: "Electricity", icon: "⚡" },
+      { id: "ADMINISTRATION", label: "Administration", icon: "🏛️" }
+    ];
+
+    function App() {
+      const [features, setFeatures] = useState([]);
+      const [activeFilters, setActiveFilters] = useState(ALL_SERVICES.map(s => s.id));
+      const [darkMode, setDarkMode] = useState(false);
+      const [loading, setLoading] = useState(true);
+      
+      const mapRef = useRef(null);
+      const layerGroupRef = useRef(null); // Base tile layer
+      const markerClusterRef = useRef(null); // Markers
+      const coverageLayerRef = useRef(null); // Heatmap/Grid
+
+      // 1. Initialize Map
+      useEffect(() => {
+        if (!mapRef.current) {
+          const map = L.map('map-container').setView([36.8065, 10.1815], 12);
+          mapRef.current = map;
+          
+          layerGroupRef.current = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+          }).addTo(map);
+
+          markerClusterRef.current = L.markerClusterGroup({
+             maxClusterRadius: 50,
+             spiderfyOnMaxZoom: true,
+             showCoverageOnHover: false
+          });
+          map.addLayer(markerClusterRef.current);
+          
+          coverageLayerRef.current = L.featureGroup().addTo(map);
+        }
+      }, []);
+
+      // 2. Map Style Toggling (Dark / Light)
+      useEffect(() => {
+        if (layerGroupRef.current) {
+          const url = darkMode 
+            ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
+            : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+          layerGroupRef.current.setUrl(url);
+        }
+      }, [darkMode]);
+
+      // 3. Fetch Spatial Data from FastAPI Backend
+      useEffect(() => {
+        fetch('http://127.0.0.1:8000/api/services')
+          .then(res => res.json())
+          .then(data => {
+            setFeatures(data.features || []);
+            setLoading(false);
+          })
+          .catch(err => {
+            console.error("API Error - Ensure FastAPI is running on port 8000!", err);
+            setLoading(false);
+          });
+      }, []);
+
+      // 4. Handle Filtering & Clustering updates
+      useEffect(() => {
+        if (!markerClusterRef.current || !mapRef.current || features.length === 0) return;
+        
+        // Clear old markers
+        markerClusterRef.current.clearLayers();
+
+        // 4a. Filter points
+        const filteredFeatures = features.filter(f => activeFilters.includes(f.properties.type));
+
+        // 4b. Render Markers
+        filteredFeatures.forEach(feature => {
+          const [lng, lat] = feature.geometry.coordinates;
+          const matchedService = ALL_SERVICES.find(s => s.id === feature.properties.type);
+          const iconSymbol = matchedService ? matchedService.icon : "📍";
+          
+          const icon = L.divIcon({
+            html: `<div class="service-icon" style="background:${darkMode ? '#1f2937' : '#3b82f6'}">${iconSymbol}</div>`,
+            className: '',
+            iconSize: [30, 30]
+          });
+
+          const marker = L.marker([lat, lng], { icon });
+          marker.bindPopup(`
+            <div style="font-family:sans-serif; text-align:center;">
+              <h3 style="font-size:16px; margin:0 0 5px 0;">${feature.properties.name}</h3>
+              <p style="margin:0;"><strong>Type:</strong> ${feature.properties.type}</p>
+              <p style="margin:0;"><strong>Status:</strong> ${feature.properties.status}</p>
+            </div>
+          `);
+          markerClusterRef.current.addLayer(marker);
+        });
+
+        // 5. Calculate and Draw Coverage Heatmap Grid Algorithm
+        computeCoverage(filteredFeatures);
+
+      }, [features, activeFilters, darkMode]);
+
+      // COVERAGE ANALYTICS ALGORITHM (Powered by Turf.js)
+      const computeCoverage = (activePoints) => {
+        coverageLayerRef.current.clearLayers();
+        if (activePoints.length === 0) return;
+
+        // Create a Turf FeatureCollection of the active points
+        const pts = turf.featureCollection(activePoints);
+
+        // Define the bounds of our city (Tunis rough bounding box)
+        const bbox = [10.0, 36.7, 10.3, 36.9]; 
+        
+        // Generate a hex grid over the bounding box
+        // We use 0.5km resolution chunks
+        const cellSide = 1.0; 
+        const grid = turf.hexGrid(bbox, cellSide, {units: 'kilometers'});
+
+        // Determine coverage per grid cell
+        // We assume optimal coverage requires at least 3 active services within the cell's vicinity
+        const REQUIRED_SERVICES = 3;
+
+        grid.features.forEach(cell => {
+          // Count how many points fall within this active hex zone
+          const ptsWithin = turf.pointsWithinPolygon(pts, cell);
+          let count = ptsWithin.features.length;
+
+          // Calculate Score
+          let score = count / REQUIRED_SERVICES;
+          if (score > 1.0) score = 1.0;
+
+          // Determine Color based on Score (Green -> Yellow -> Red)
+          let color = '#ef4444'; // default red (0 coverage)
+          if (score >= 1.0) color = '#22c55e'; // Green
+          else if (score >= 0.6) color = '#84cc16'; // Light Green
+          else if (score >= 0.3) color = '#eab308'; // Yellow
+          else if (score > 0) color = '#f97316'; // Orange
+
+          // Only draw cells that have *some* score to prevent map clutter, EXCEPT if we want to show total dead zones
+          // For smart city demo, we show everything inside the general grid bounds
+          
+          if(count > 0 || score === 0) {
+              L.geoJSON(cell, {
+                style: {
+                  fillColor: color,
+                  fillOpacity: 0.3,
+                  color: color,
+                  weight: 1,
+                  opacity: 0.2
+                }
+              }).addTo(coverageLayerRef.current);
+          }
+        });
+      };
+
+      // Toggle Filter
+      const toggleFilter = (id) => {
+        setActiveFilters(prev => 
+          prev.includes(id) ? prev.filter(f => f !== id) : [...prev, id]
+        );
+      };
+
+      return (
+        <div className={`relative h-screen w-screen flex ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+          {/* MAP CONTAINER */}
+          <div id="map-container"></div>
+          
+          {/* UI PANEL OVERLAY */}
+          <div className="panel absolute top-4 left-4 w-80 shadow-2xl rounded-xl overflow-hidden flex flex-col z-[1000]">
+            {/* Header */}
+            <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} p-5 border-b ${darkMode ? 'border-gray-700' : 'border-gray-100'}`}>
+              <h1 className="text-xl font-black mb-1">Service Coverage Map</h1>
+              <p className="text-sm opacity-70">Interactive civic infrastructure dashboard.</p>
+              
+              <div className="mt-4 flex items-center justify-between bg-blue-500 text-white px-3 py-2 rounded-lg cursor-pointer hover:bg-blue-600 transition"
+                   onClick={() => setDarkMode(!darkMode)}
+              >
+                <span className="font-semibold text-sm">{darkMode ? '🌙 Dark Mode' : '☀️ Light Mode'}</span>
+                {loading && <span className="animate-spin text-xs">⏳</span>}
+              </div>
+            </div>
+
+            {/* Filter Panel */}
+            <div className={`${darkMode ? 'bg-gray-900' : 'bg-gray-50'} p-5 flex-1 max-h-[50vh] overflow-y-auto`}>
+              <h2 className="text-sm font-bold uppercase tracking-wider mb-4 opacity-50">Filter Services</h2>
+              <div className="flex flex-col gap-3">
+                {ALL_SERVICES.map(service => (
+                  <label key={service.id} className="flex items-center space-x-3 cursor-pointer group">
+                    <input 
+                      type="checkbox" 
+                      className="form-checkbox h-5 w-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                      checked={activeFilters.includes(service.id)}
+                      onChange={() => toggleFilter(service.id)}
+                    />
+                    <span className="text-lg w-8 text-center">{service.icon}</span>
+                    <span className="font-medium group-hover:text-blue-500 transition-colors uppercase text-sm">
+                      {service.label}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            
+            {/* Legend Component */}
+            <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} p-5 border-t ${darkMode ? 'border-gray-700' : 'border-gray-100'}`}>
+              <h2 className="text-sm font-bold uppercase tracking-wider mb-3 opacity-50">Coverage Legend</h2>
+              <div className="flex flex-col gap-2 text-xs font-semibold">
+                <div className="flex items-center"><div className="w-4 h-4 rounded bg-[#22c55e] mr-3 shadow"></div> 100% Optimal Coverage</div>
+                <div className="flex items-center"><div className="w-4 h-4 rounded bg-[#84cc16] mr-3 shadow"></div> 75% Good Coverage</div>
+                <div className="flex items-center"><div className="w-4 h-4 rounded bg-[#eab308] mr-3 shadow"></div> 50% Partial Coverage</div>
+                <div className="flex items-center"><div className="w-4 h-4 rounded bg-[#f97316] mr-3 shadow"></div> 25% Low Coverage</div>
+                <div className="flex items-center"><div className="w-4 h-4 rounded bg-[#ef4444] border border-red-600 mr-3 shadow"></div> 0% Critical Service Gap</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>

@@ -108,3 +108,34 @@ def generate_rag_response(user_question: str) -> RAGResponse:
         ),
     )
     return response.parsed
+
+# ==========================================
+# 3. ADMINISTRATIVE REPORT GENERATOR
+# ==========================================
+
+REPORT_SYSTEM_INSTRUCTION = """
+You are the General Secretary of a Tunisian Municipality.
+Your task is to take metadata regarding a citizen report and generate a perfectly structured, formal administrative report/letter.
+
+RULES:
+- The entire output MUST be in FORMAL ARABIC ONLY.
+- It must look like an official document (include placeholders for Dates, Signatures, and "Republic of Tunisia" headers).
+- Formulate it as a formal internal memo ("تقرير إداري") to the relevant department based on the data provided.
+- Do NOT output any markdown blocks like ```json or ```, just strictly the plain text structured properly, except you must output the JSON object requested by the system.
+"""
+
+from schemas import ReportGenerationResponse
+
+def generate_administrative_report(report_metadata: str) -> ReportGenerationResponse:
+    client = genai.Client()
+    response = client.models.generate_content(
+        model='gemini-2.5-flash',
+        contents=f"Generate the Arabic administrative report based on this data:\n{report_metadata}",
+        config=types.GenerateContentConfig(
+            system_instruction=REPORT_SYSTEM_INSTRUCTION,
+            response_mime_type="application/json",
+            response_schema=ReportGenerationResponse,
+            temperature=0.4,
+        ),
+    )
+    return response.parsed

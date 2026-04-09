@@ -59,3 +59,11 @@ class RAGResponse(BaseModel):
     response_language: Literal["FR", "AR", "TN_DERJA"] = Field(
         description="The language of the response"
     )
+
+# --- REPORT GENERATOR API SCHEMAS ---
+
+class ReportGenerationRequest(BaseModel):
+    report_metadata: str = Field(..., description="The raw classification data (category, location, summary, etc.) to base the report on.")
+
+class ReportGenerationResponse(BaseModel):
+    arabic_report_content: str = Field(description="The formal administrative report written exclusively in Arabic.")
